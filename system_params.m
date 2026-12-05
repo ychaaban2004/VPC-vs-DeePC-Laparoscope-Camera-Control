@@ -21,19 +21,22 @@ setFixedTransform(cam.Joint, trvec2tform([0 0 L_scope]));
 addBody(ur5, cam, "tool0");
 
 %% Camera intrinsics (Eqs. 3-4)
-img_w = [];         % [px] image width.  Source:
-img_h = [];         % [px] image height. Source:
-fx = [];            % [px] focal length x. Source:
-fy = [];            % [px] focal length y. Source:
-u0 = [];            % [px] principal point u. Source:
-v0 = [];            % [px] principal point v. Source:
+img_w = 1920;         % [px] image width.  Source: Full HD width (Standard)
+img_h = 1080;         % [px] image height. Source: Full HD height (Standard)
+FoV = 70;           % [deg] field of view angle. Source: The following lists a conventional FoV used in standard laparoscopy "https://www.springermedicine.com/cholecystectomy/laparoscopy/comparing-a-novel-wide-field-of-view-laparoscope-with-convention/26071320"
+fx = (img_w/2)/tand(FoV/2);            % [px] focal length x. Source: geometry of the camera
+fy = fx;            % [px] focal length y. Source: square pixels give equal vertical/horizontal focal lengths
+u0 =  960;            % [px] principal point u. Source: decides tool begins in the center
+v0 = 540;            % [px] principal point v. Source: decides tool begins in the center
+s0    = [u0; v0];  % [px] tip starts at image centre. 
 
 %% Depth (Eq. 3)
-depth = [];         % [m] target depth d in camera frame. Source:
+depth = 0.08;         % [m] target depth d in camera frame. Source:Copies ref [27] assumes the tool has a fixed depth
 
 %% Disturbance / noise (Eq. 6)
-Bd      = [];       % 2x2 disturbance distribution matrix. NOT in paper. Source:
-sigma_w = [];       % std of w(k), Sec. IV-A. Source:
+Bd    = eye(2);    % NOT in paper: simplest choice
+d_res = [0; 0];    % [px per step] instrument's own motion. 0 = still
+w_k   = [0; 0];    % [px] noise. 0 = deterministic (Sec. IV-A std 0.001, later)
 
 %% Joint limits (Eq. 7 constraints — enforced by CONTROLLER, not plant)
 q_min    = [];      % [rad]   6x1. Source:
