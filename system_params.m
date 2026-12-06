@@ -35,7 +35,6 @@ depth = 0.08;         % [m] target depth d in camera frame. Source:Copies ref [2
 
 %% Disturbance / noise (Eq. 6)
 Bd    = eye(2);    % NOT in paper: simplest choice
-d_res = [0; 0];    % [px per step] instrument's own motion. 0 = still
 w_k   = [0; 0];    % [px] noise. 0 = deterministic (Sec. IV-A std 0.001, later)
 
 %% Joint limits (Eq. 7 constraints — enforced by CONTROLLER, not plant)
@@ -45,6 +44,6 @@ qdot_min = [];      % [rad/s] 6x1. Source:
 qdot_max = [];      % [rad/s] 6x1. Source:
 
 %% FoV safe set (Eq. 8)
-s_c = [];           % [px] 2x1 FoV centre. Source:
-r   = [];           % [px] FoV radius. Source:
+s_c = [960,540];           % [px] 2x1 FoV centre. Source: based on dimensions of 2D plane for largest circle FoV
+r   = 540;           % [px] FoV radius. Source: based on dimensions of 2D plane for largest circle FoV
 

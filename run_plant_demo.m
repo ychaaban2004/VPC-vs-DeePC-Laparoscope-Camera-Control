@@ -1,49 +1,30 @@
-%% run_plant_demo.m — drive the plant (System_Model) with a chosen joint-speed input and visualise it
-% Open loop: no controller yet. The joint speeds q̇(k) are written here instead of coming from MPC.
-% The model file is not modified: the input is passed in through Simulink.SimulationInput.
+%% run_plant_demo.m — visual example: move the scissors, watch the camera image
+% Open loop: no controller yet, so the camera stays still unless you give joint speeds qd.
+% Each movement is one element of the struct array "mv"; run_simulations does the rest.
+% Your partner's test script can build its own "mv" the same way and call run_simulations.
 clear; close all;
-system_params;                 % same values the model's InitFcn loads
+system_params;                         % dt, s0, s_c, r, ...
 
-%% 1) choose the input  q̇(k)  [rad/s], one row per sample
-T_end   = 4;                   % [s] simulation length
-t       = (0:dt:T_end)';
-N       = numel(t);
-profile = "wrist_wave";        % "still" | "base_turn" | "wrist_wave" | "custom"
+%% lymph node waypoints [u v] in pixels (our choice; the paper does not give positions)
+L0 = [960 540];                        % start = image centre (s0)
+L1 = [1650 150];                       % all three sit outside the FoV circle,
+L2 = [300  950];                       % so a still camera loses the scissors
+L3 = [250  150];
 
-qd = zeros(N, 6);
-switch profile
-    case "still"               % arm still: tip must stay at s0
-    case "base_turn"           % joint 1 at constant speed: camera sweeps sideways, tip leaves the image
-        qd(:,1) = 0.05;
-    case "wrist_wave"          % joints 5 and 2 oscillate: tip moves around inside the image
-        qd(:,5) = 0.10*sin(2*pi*0.4*t);
-        qd(:,2) = 0.30*cos(2*pi*0.4*t);
-    case "custom"
-        % qd(:,j) = ... ;      % write your own here
-end
+%% movements
+mv = struct('name', {}, 'd', {}, 'waypoints', {}, 'speed', {}, 'hold', {}, 'qd', {}, 'T_end', {});
 
-%% 2) simulate the plant
-in  = Simulink.SimulationInput('System_Model');
-in  = in.setExternalInput([t qd]);                      % feeds the JOINT SPEEDS inport
-in  = in.setModelParameter('StopTime', num2str(T_end), 'SaveOutput', 'on', ...
-                           'OutputSaveName', 'yout', 'SaveFormat', 'Dataset');
-out = sim(in);
+mv(1).name  = "scissors still";
+mv(1).T_end = 2;                                        % nothing moves: tip stays at s0
 
-q_sig = out.yout{1}.Values;                             % port 1: joint angles q(k)
-s_sig = out.yout{2}.Values;                             % port 2: tip pixel s(k)
-tq = q_sig.Time;
-q  = reshape(q_sig.Data, [], 6);
-s  = squeeze(s_sig.Data);                               % may come out 2 x N
-if size(s,1) == 2 && size(s,2) ~= 2, s = s.'; end       % make it N x 2
+mv(2).name  = "straight drift right";
+mv(2).d     = repmat([5 0], round(3/dt), 1);            % 5 px per step = 150 px/s for 3 s
 
-%% 3) time plots
-figure('Name', 'Plant signals', 'Color', 'w');
-subplot(3,1,1); plot(tq, qd(1:numel(tq),:)); grid on; ylabel('q̇ [rad/s]'); title('Input: joint speeds');
-legend('j1','j2','j3','j4','j5','j6', 'Orientation', 'horizontal', 'Location', 'best');
-subplot(3,1,2); plot(tq, q); grid on; ylabel('q [rad]'); title('Output: joint angles q(k)');
-subplot(3,1,3); plot(tq, s(:,1), tq, s(:,2)); grid on; hold on;
-yline([0 img_h], ':', {'v = 0','v = img\_h'}); yline(img_w, ':', 'u = img\_w');
-ylabel('pixel'); xlabel('t [s]'); legend('u', 'v', 'Location', 'northwest'); title('Output: tip pixel s(k)');
+mv(3).name      = "lymph nodes L0-L1-L2-L3-L1";
+mv(3).waypoints = [L0; L1; L2; L3; L1];
+mv(3).speed     = 300;                                  % [px/s]
+mv(3).hold      = 1;                                    % [s] pause at each lymph node
 
-%% 4) animation: robot (3D) + camera image (2D)
-visualize_plant(tq, q, s, Step = 2);                    % add Video="demo.mp4" to save a video
+%% run and show (pick which ones)
+to_run  = 3;                                            % e.g. 1:3 for all
+results = run_simulations(mv(to_run), Step = 3);        % add Video="videos" to save .mp4 files
