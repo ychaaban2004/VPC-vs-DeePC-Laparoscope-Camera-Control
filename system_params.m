@@ -31,17 +31,26 @@ v0 = 540;            % [px] principal point v. Source: decides tool begins in th
 s0    = [u0; v0];  % [px] tip starts at image centre. 
 
 %% Depth (Eq. 3)
-depth = 0.08;         % [m] target depth d in camera frame. Source:Copies ref [27] assumes the tool has a fixed depth
+depth = 0.08;              % [m] target depth d in camera frame. Source:Copies ref [27] assumes the tool has a fixed depth
 
-%% Disturbance / noise (Eq. 6)
+%% Disturbance / noise (Eq. 6) 
 Bd    = eye(2);    % NOT in paper: simplest choice
 w_k   = [0; 0];    % [px] noise. 0 = deterministic (Sec. IV-A std 0.001, later)
-
-%% Joint limits (Eq. 7 constraints — enforced by CONTROLLER, not plant)
-q_min    = [];      % [rad]   6x1. Source:
-q_max    = [];      % [rad]   6x1. Source:
-qdot_min = [];      % [rad/s] 6x1. Source:
-qdot_max = [];      % [rad/s] 6x1. Source:
+depth_plant = 0.04;         % Disturbance causes plant to have different constant depth
+%%Plant Model Error - Not directly in paper but related
+pert = 0.10;                  % 0 = plant identical to the controller's model
+ur5_plant = copy(ur5);
+names = ur5_plant.BodyNames;
+for i = 1:numel(names)
+    if strcmp(names{i}, 'camera'), continue; end     % scope length is ours, not a robot parameter
+    b = getBody(ur5_plant, names{i});
+    T = b.Joint.JointToParentTransform;
+    if norm(T(1:3,4)) == 0, continue; end
+    jnt = copy(b.Joint);
+    T(1:3,4) = (1 + pert) * T(1:3,4);               % every link offset 10% longer
+    setFixedTransform(jnt, T);
+    replaceJoint(ur5_plant, names{i}, jnt);
+end
 
 %% FoV safe set (Eq. 8)
 s_c = [960,540];           % [px] 2x1 FoV centre. Source: based on dimensions of 2D plane for largest circle FoV
