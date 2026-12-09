@@ -21,6 +21,9 @@ set_param('System_Model', 'Dirty', was_dirty);
 in  = Simulink.SimulationInput("DeePC_Model");
 in  = in.setExternalInput([(0:N_steps)'*dt, [d_surgeon; 0 0]]);      % [time, scissor push]
 in  = in.setModelParameter('StopTime', sprintf('%.15g', N_steps*dt));
+in = in.setVariable('sigma_w', 0);      % 
+in = in.setVariable('sigma_meas', 0);   % measurement noise
+in = in.setVariable('noise_seed', 1);
 out = sim(in);
 t_sim = out.yout{1}.Values.Time;
 q_sim = out.yout{1}.Values.Data;   if ndims(q_sim) == 3, q_sim = permute(q_sim, [3 1 2]); end     % N x 6

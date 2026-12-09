@@ -1,14 +1,18 @@
 # MPC controller for the laparoscope plant
 
 Visual predictive controller (Wang et al. Eq. 7) for the plant in `System_Model.slx`.
-These files live in `mpc_controller/`. Keep MATLAB's current folder at the repo root and run `addpath("mpc_controller")` once per session. Don't `cd` into the subfolder: the files need `system_params.m`, `make_movement.m`, `visualize_plant.m` and `System_Model.slx` from the root.
+These files live in `mpc_controller/`. The two run scripts add the repo folders (`System/`, `Simulation_Helpers/`, `DeePC_Controller/` and this folder) to the path themselves, so you can run them from anywhere. If you call the other functions directly, run `addpath("mpc_controller", "System", "Simulation_Helpers", "DeePC_Controller")` from the repo root first.
 
 ## Quick start
 `run_mpc_demo` runs the controller inside `System_Model.slx` on the lymph-node path L0 → L1 → L2 → L3 → L1.
 - **Plant uncertainty** comes from `system_params`: `ur5_plant` (every link 10% longer) and `depth_plant` (0.04 m against the controller's 0.08 m). There is also process noise, and optional measurement noise.
 - It prints FoVSR, AVSS, motion, solve time and QP failures, and plots the tool path in the image.
 - It then animates each run with the robot arm and camera image, using the repo's `visualize_plant`.
-- **Settings at the top of the script:** `variants`, `sigma_w`, `sigma_meas`, `random_pert`, `animate`, `anim_speed`, `video_dir`.
+- **Settings at the top of the script:** `variants`, `w_std` (process noise), `v_std` (measurement noise), `random_pert`, `animate`, `anim_speed`, `video_dir`.
+
+`run_noise_sweep` repeats the closed loop over several noise levels and seeds, without animation. It prints a results table, saves `noise_sweep_results.csv` and plots each metric against the noise level. The settings are at the top.
+
+**Noise variable names.** The model's InitFcn runs `system_params` in the base workspace before every simulation. That resets any base variable with the same name, including `sigma_w`, `sigma_meas` and `noise_seed`. So the scripts keep their settings under other names (`w_std`, `v_std`) and pass them to the model with `SimulationInput.setVariable`, which takes precedence for that run.
 
 It needs the one-time edits to `System_Model.slx` and `system_params.m` below.
 
@@ -18,7 +22,7 @@ It needs the one-time edits to `System_Model.slx` and `system_params.m` below.
 - **`mpc_params.m`** reads both, and adds only MPC-specific settings: `Nc`, the variants, the FoV polygon, `rho`, `lambda` and the solver options.
 
 ## One-time edits to `system_params.m`
-Add at the end. These defaults keep the model in open loop, so `run_simulations` and `run_plant_demo` behave exactly as before:
+Add at the end. These defaults keep the model in open loop, so `run_simulation` and DeePC data collection behave exactly as before:
 
 ```matlab
 %% Closed-loop options (defaults = open loop, no noise)
@@ -29,14 +33,16 @@ noise_seed     = 0;
 ```
 
 ## One-time edits to `System_Model.slx`
-1. **InitFcn:** Modeling → Model Settings → Model Properties → Callbacks → InitFcn. Change `system_params;` to `system_params; clear mpc_block`. This resets the controller's memory before every simulation. It must not go in `system_params.m`, because `mpc_params` runs that script from inside `mpc_block`.
-2. **Controller block:** add a MATLAB Function block named `Controller` with this code:
+1. **InitFcn:** Modeling → Model Settings → Model Properties → Callbacks → InitFcn. Change `system_params;` to `system_params; clear mpc_block deepc_block`. This resets both controllers' memory before every simulation. It must not go in `system_params.m`, because `mpc_params` runs that script from inside `mpc_block`.
+2. **Controller block:** add a MATLAB Function block named `Controller` with this code (`use_controller`: 0 = none, 1 = MPC, 2 = DeePC):
    ```matlab
    function qd = Controller(s, q, use_controller)
-   coder.extrinsic('mpc_block');
+   coder.extrinsic('mpc_block', 'deepc_block');
    qd = zeros(6, 1);
-   if use_controller
+   if use_controller == 1
        qd = mpc_block(s, q);
+   elseif use_controller == 2
+       qd = deepc_block(s, q);
    end
    ```
    In the block's Symbols pane, set the scope of `use_controller` to **Parameter**, so it reads the workspace variable instead of becoming an input port.
@@ -52,7 +58,7 @@ noise_seed     = 0;
    - `s`: the output of the UNIT DELAY plus measurement noise. Add a Random Number block (Mean `[0;0]`, Variance `sigma_meas^2`, Seed `noise_seed`, Sample time `dt`) and a Sum block (`++`). The `s(k)` outport stays wired to the UNIT DELAY directly, so the logged $s$ is the true one.
 5. **Process noise:** add a second Random Number block (Mean `[0;0]`, Variance `sigma_w^2`, Seed `noise_seed+1`, Sample time `dt`) and a Sum block between the `Surgeon Movement (d_res)` inport and input 3 of IMAGE UPDATE. IMAGE UPDATE computes $B_d(d_\text{res} + w_k)$, so this is exactly where Eq. 6 puts $w$. Leave `w_k = [0; 0]`.
 6. **Model error:** already done in the repo. ARM JACOBIAN's Get Jacobian and Get Transform use `ur5_plant`, and INTERACTION MATRIX uses `depth_plant`.
-7. **Log the applied speeds:** add an Outport 3 named `qd` on the output of the speed Sum block. Outports 1 and 2 keep their numbers, so `run_simulations` is unaffected.
+7. **Log the applied speeds:** add an Outport 3 named `qd`, fed from the **Reshape** output (the controller's command), not from the speed Sum. Fed from the Sum, it would pass inport 1 straight through to an output and create an algebraic loop in `DeePC_Model`. Outports 1 and 2 keep their numbers, so `run_simulation` and `simulate_plant` are unaffected.
 
 **No algebraic loop.** The plant's `s` comes from its Unit Delay and `q` from its integrator, so neither depends on the current $\dot q$.
 
@@ -66,7 +72,9 @@ noise_seed     = 0;
 | `image_jacobian.m`, `interaction_matrix.m` | the controller's prediction model: $J_s = L_s W J_r$ with the nominal robot |
 | `mpc_block.m` | called by the Controller block in `System_Model`; `mpc_block()` returns the per-step log after a run |
 | `perturb_robot.m` | optional random plant robot: each link length scaled by its own factor in $[1-p, 1+p]$. Used when `random_pert` is set in the demo; otherwise the plant uses `system_params`' `ur5_plant` |
-| `run_mpc_demo.m` | the closed-loop demo |
+| `run_mpc_demo.m` | the closed-loop demo; variants `none`, `tracking`, `tracking_fov`, `visibility`, `deepc` |
+| `run_noise_sweep.m` | the noise experiment; add `"deepc"` to `variants` for the comparison |
+| `get_deepc_controller.m` | trains DeePC with `deepc_build.m` (or reuses `D`) and puts `D` in the base workspace for `deepc_block`; also checks that the Controller block and InitFcn know about DeePC |
 
 ## What the controller solves at every step
 Prediction model: Eq. 6 without the unknown terms. $J_s$ is evaluated once at the current $(q_k, s_k)$ and held over the horizon, so the problem is a QP:
@@ -130,8 +138,12 @@ With a matched plant (`depth_plant = depth`) and the earlier random ±10% links,
 - **FoV:** `r_safe`, `n_poly`, `rho`.
 - **Disturbance filter:** `lambda`.
 
-## For DeePC later
-Keep the cost, constraints and `quadprog` call. Only section 3 of `mpc_step` changes: the predicted outputs come from the Hankel matrices of recorded $(\dot q, s)$ data instead of $S_x + S_u U$. A DeePC entry point can plug into the same `Controller` block, the same way `mpc_block` does.
+## Running DeePC through the same block
+`use_controller = 2` makes the Controller block call the partner's `deepc_block`, so DeePC gets the same plant, timing, surgeon path and noise (same seeds) as MPC, and the same metrics.
+- `deepc_block` reads the trained controller `D` from the base workspace. `get_deepc_controller()` creates it by running `deepc_build.m` inside a function, so that script's `clear` can't wipe your workspace. The scripts call it automatically when `"deepc"` is in `variants`.
+- `D` is reused while it stays in the workspace (the scripts start with `clearvars -except D`). After any plant change, run `find_n.m`, then `get_deepc_controller(Rebuild=true)` or `clear D`.
+- Training runs `System_Model` in open loop (`use_controller = 0` from `system_params`), so the controllers stay silent while data is recorded.
+- `deepc_step` stops the simulation with an error if its QP fails, whereas MPC falls back to its previous plan. DeePC's solve time isn't logged (shown as NaN).
 
 ## Status
 These files have not been run, because MATLAB was not available where they were written. The controller design was checked in the Python prototype and reviewed line by line against the MATLAB documentation. The model edits above were written against the block names, ports and parameters read from `System_Model.slx`. Expect the odd small fix on the first run.
