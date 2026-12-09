@@ -1,63 +1,77 @@
-%% RUN_MPC_DEMO  Closed loop: MPC + MATLAB copy of the plant on the lymph-node path.
+%% RUN_MPC_DEMO  Closed loop: MPC controller inside the group's Simulink model (System_Model.slx).
 % Compares: no control, "tracking", "visibility" (and optionally "tracking_fov").
-% Uncertainty (Wang Sec. IV-A): plant robot with 10% link-length error, noise w ~ N(0, 0.001^2).
+% Needs the closed-loop edits to System_Model.slx and system_params.m described in
+% README_controller.md (Controller block, speed Sum, noise blocks).
+% Uncertainty: the plant uses ur5_plant (every link 10% longer) and depth_plant from
+% system_params, while the controller uses the nominal ur5 and depth. Plus process noise w
+% and optional camera measurement noise.
 % Ends by animating the robot arm and camera image with the repo's visualize_plant.
-% Run from the repo root (needs system_params.m, make_movement.m, visualize_plant.m),
-% after  addpath("mpc_controller").
+% Run from the repo root after  addpath("mpc_controller").
 clear; close all; clc;
 
-variants   = ["none", "tracking", "visibility"];
-pert       = 0.10;      % link-length error of the true robot
-seed       = 1;
-sigma_w    = 0.001;     % process noise std in Eq. 6 (paper value; px here)
-sigma_meas = 0;         % optional measurement noise on s [px]; try 2
+variants    = ["none", "tracking", "visibility"];
+seed        = 1;
+sigma_w     = 0.001;    % process noise std in Eq. 6 [px/step] (paper's number; negligible in px)
+sigma_meas  = 0;        % camera measurement noise std on s [px]; try 2
+random_pert = [];       % [] = use system_params' ur5_plant; e.g. 0.10 = random +-10% per link instead
 
 animate    = ["none", "tracking", "visibility"];   % which runs to animate; [] = skip the animation
 anim_step  = 3;         % draw every 3rd sample (smaller = smoother, slower)
 anim_speed = 2;         % playback speed: 1 = real time, 2 = twice as fast
 video_dir  = "";        % e.g. "videos" to also save one .mp4 per animated run
 
-P0 = mpc_params("tracking");
-rng(seed);
-robot_true = perturb_robot(P0.robot, pert);
+mdl = 'System_Model';
+P0  = mpc_params("tracking");
+system_params;                                     % plant values: ur5_plant, depth_plant, ...
+plant_robot = ur5_plant;
+if ~isempty(random_pert)
+    rng(seed);
+    plant_robot = perturb_robot(ur5, random_pert);
+end
 
 %% surgeon path (same as run_plant_demo.m)
 L0 = [960 540]; L1 = [1650 150]; L2 = [300 950]; L3 = [250 150];
 d = make_movement([L0; L1; L2; L3; L1], 300, P0.dt, Hold = 1);
 d = [d; zeros(round(1/P0.dt), 2)];                 % 1 s with the scissors still at the end
 N = size(d, 1);
+t_in = (0:N)'*P0.dt;
 
 res = struct([]);
 for v = 1:numel(variants)
     name = variants(v);
-    if name == "none", P = P0; else, P = mpc_params(name); end
-    rng(seed + 100);                               % same noise sequence for every variant
-    s = P.s0;  q = P.q0;  st = [];
-    S = zeros(2, N+1);  S(:,1) = s;  Qh = zeros(6, N+1);  Qh(:,1) = q;
-    U = zeros(6, N);  tsolve = zeros(1, N);  flag = ones(1, N);
-    for k = 1:N
-        s_meas = s + sigma_meas*randn(2,1);
-        if name == "none"
-            qd = zeros(6,1);
-        else
-            t0 = tic;
-            [qd, st, info] = mpc_step(s_meas, q, st, P);
-            tsolve(k) = toc(t0);  flag(k) = info.exitflag;
-        end
-        [s, q] = plant_step(s, q, qd, d(k,:), sigma_w*randn(2,1), robot_true, P);
-        S(:,k+1) = s;  Qh(:,k+1) = q;  U(:,k) = qd;
+    assignin('base', 'mpc_variant', name);         % read by mpc_block
+    in = Simulink.SimulationInput(mdl);
+    in = in.setVariable('use_controller', double(name ~= "none"));   % 1: Controller block drives the arm
+    in = in.setVariable('ur5_plant',  plant_robot);% plant robot; the controller keeps the nominal ur5
+    in = in.setVariable('sigma_w',    sigma_w);    % process noise (Random Number block on d_res)
+    in = in.setVariable('sigma_meas', sigma_meas); % measurement noise (Random Number block on s)
+    in = in.setVariable('noise_seed', seed);       % same noise sequences for every variant
+    in = in.setExternalInput([t_in, zeros(N+1, 6), [d; zeros(1,2)]]);   % JOINT SPEEDS inport unused in closed loop
+    in = in.setModelParameter('StopTime', sprintf('%.15g', N*P0.dt), 'SaveOutput', 'on', ...
+                              'OutputSaveName', 'yout', 'SaveFormat', 'Dataset');
+    out = sim(in);
+    lg  = mpc_block();                             % controller log of this run
+
+    t  = out.yout{1}.Values.Time.';
+    Qh = sig2mat(out.yout{1}.Values, 6);           % q(k),  6 x (N+1)
+    S  = sig2mat(out.yout{2}.Values, 2);           % true s(k), 2 x (N+1)
+    U  = sig2mat(out.yout{3}.Values, 6);           % applied qd(k)
+    U  = U(:, 1:N);
+
+    if isempty(lg) || isempty(lg.solve_time)       % "none": no QPs solved
+        lg = struct('exitflag', 1, 'solve_time', 0, 'dhat', zeros(2,0));
     end
     dist = vecnorm(S - P0.s_c, 2, 1);
-    res(v).name   = name;  res(v).S = S;  res(v).Q = Qh;  res(v).U = U;  res(v).dist = dist;
+    res(v).name   = name;  res(v).S = S;  res(v).Q = Qh;  res(v).U = U;  res(v).dist = dist;  res(v).log = lg;
     res(v).fovsr  = 100*mean(dist <= P0.r);                      % FoV success rate
     res(v).avss   = mean(max(0, dist/P0.r - 1));                 % Eq. 22
     res(v).motion = sum(U.^2, 'all')*P0.dt;                      % MAC proxy (Eq. 24 with M = I)
     fprintf('%-12s FoVSR %6.2f %%  AVSS %.4f  max|s-s_c| %4.0f px  motion %.4f  solve %4.1f ms (max %4.1f)  QP fails %d\n', ...
-            name, res(v).fovsr, res(v).avss, max(dist), res(v).motion, 1e3*mean(tsolve), 1e3*max(tsolve), sum(flag <= 0));
+            name, res(v).fovsr, res(v).avss, max(dist), res(v).motion, ...
+            1e3*mean(lg.solve_time), 1e3*max(lg.solve_time), sum(lg.exitflag <= 0));
 end
 
 %% plots
-t = (0:N)*P0.dt;
 figure('Name', 'Image plane', 'Color', 'w'); hold on; axis equal; set(gca, 'YDir', 'reverse');
 rectangle('Position', [0 0 1920 1080], 'EdgeColor', [.6 .6 .6]);
 th = linspace(0, 2*pi, 200);
@@ -76,9 +90,9 @@ subplot(2,1,2); plot(t(1:end-1), res(end).U.'); grid on;
 ylabel('qd [rad/s]'); xlabel('t [s]'); title("Joint speeds: " + res(end).name);
 
 %% robot-arm animation (same viewer as run_plant_demo / run_simulations)
-% Drawn with the TRUE robot, since that is the arm that produced these images.
-Pv = struct('ur5', robot_true, 'fx', P0.fx, 'fy', P0.fy, 'u0', P0.u0, 'v0', P0.v0, ...
-            'depth', P0.depth, 'img_w', P0.img_w, 'img_h', P0.img_h, ...
+% Drawn with the PLANT's robot and depth, since that is the arm that produced these images.
+Pv = struct('ur5', plant_robot, 'fx', P0.fx, 'fy', P0.fy, 'u0', P0.u0, 'v0', P0.v0, ...
+            'depth', depth_plant, 'img_w', P0.img_w, 'img_h', P0.img_h, ...   % plant geometry, not the controller's
             's_c', P0.s_c, 'r', P0.r, 'dt', P0.dt);
 if strlength(video_dir) > 0 && ~isfolder(video_dir), mkdir(video_dir); end
 for v = find(ismember([res.name], string(animate)))
@@ -89,4 +103,10 @@ for v = find(ismember([res.name], string(animate)))
     end
     visualize_plant(t(:), res(v).Q.', res(v).S.', args{:});
     set(gcf, 'Name', "Closed loop: " + res(v).name);
+end
+
+function X = sig2mat(sig, n)
+%SIG2MAT  Logged signal -> n x K matrix, whether Simulink stored it as K x n or n x 1 x K.
+X = squeeze(sig.Data);
+if size(X, 1) ~= n, X = X.'; end
 end

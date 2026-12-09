@@ -1,24 +1,72 @@
 # MPC controller for the laparoscope plant
 
 Visual predictive controller (Wang et al. Eq. 7) for the plant in `System_Model.slx`.
-These files live in `mpc_controller/`. Keep MATLAB's current folder at the repo root and run `addpath("mpc_controller")` once per session. Don't `cd` into the subfolder: the files need `system_params.m`, `make_movement.m`, `visualize_plant.m` and the model from the root.
+These files live in `mpc_controller/`. Keep MATLAB's current folder at the repo root and run `addpath("mpc_controller")` once per session. Don't `cd` into the subfolder: the files need `system_params.m`, `make_movement.m`, `visualize_plant.m` and `System_Model.slx` from the root.
 
 ## Quick start
-1. `check_plant_replica` checks that `plant_step.m` (a MATLAB copy of the Simulink plant) matches `System_Model`. It also prints where the Unit Delay must go when you close the loop in Simulink.
-2. `run_mpc_demo` runs the closed loop on the lymph-node path L0 → L1 → L2 → L3 → L1, with a 10% link-length error in the plant and noise. It prints FoVSR, AVSS, motion and solve time, and plots the tool path in the image. It then animates each run with the robot arm and camera image using the repo's `visualize_plant`. Set `animate`, `anim_speed` and `video_dir` at the top of the script to choose which runs play, how fast, and whether to save `.mp4` files.
+`run_mpc_demo` runs the controller inside `System_Model.slx` on the lymph-node path L0 → L1 → L2 → L3 → L1.
+- **Plant uncertainty** comes from `system_params`: `ur5_plant` (every link 10% longer) and `depth_plant` (0.04 m against the controller's 0.08 m). There is also process noise, and optional measurement noise.
+- It prints FoVSR, AVSS, motion, solve time and QP failures, and plots the tool path in the image.
+- It then animates each run with the robot arm and camera image, using the repo's `visualize_plant`.
+- **Settings at the top of the script:** `variants`, `sigma_w`, `sigma_meas`, `random_pert`, `animate`, `anim_speed`, `video_dir`.
 
-Develop and tune in the MATLAB loop (fast, easy Monte Carlo), then put the same `mpc_step` into Simulink.
+It needs the one-time edits to `System_Model.slx` and `system_params.m` below.
+
+## Where the parameters live
+- **`system_params.m`** holds the plant and the nominal model. The plant uses `ur5_plant` and `depth_plant`; the controller uses `ur5` and `depth`.
+- **`controller_params.m`** holds the values shared by MPC and DeePC: `Np`, `s_d`, `Q`, `R`, and the joint and speed limits.
+- **`mpc_params.m`** reads both, and adds only MPC-specific settings: `Nc`, the variants, the FoV polygon, `rho`, `lambda` and the solver options.
+
+## One-time edits to `system_params.m`
+Add at the end. These defaults keep the model in open loop, so `run_simulations` and `run_plant_demo` behave exactly as before:
+
+```matlab
+%% Closed-loop options (defaults = open loop, no noise)
+use_controller = 0;      % 1: Controller block drives the arm; 0: JOINT SPEEDS inport does
+sigma_w        = 0;      % process noise std [px/step], added to d_res (Eq. 6 w_k)
+sigma_meas     = 0;      % measurement noise std on the s the controller sees [px]
+noise_seed     = 0;
+```
+
+## One-time edits to `System_Model.slx`
+1. **InitFcn:** Modeling → Model Settings → Model Properties → Callbacks → InitFcn. Change `system_params;` to `system_params; clear mpc_block`. This resets the controller's memory before every simulation. It must not go in `system_params.m`, because `mpc_params` runs that script from inside `mpc_block`.
+2. **Controller block:** add a MATLAB Function block named `Controller` with this code:
+   ```matlab
+   function qd = Controller(s, q, use_controller)
+   coder.extrinsic('mpc_block');
+   qd = zeros(6, 1);
+   if use_controller
+       qd = mpc_block(s, q);
+   end
+   ```
+   In the block's Symbols pane, set the scope of `use_controller` to **Parameter**, so it reads the workspace variable instead of becoming an input port.
+3. **Sum of the two speed sources:** add a Sum block (`++`) in front of the integrator and IMAGE UPDATE.
+   - Input 1: the existing `JOINT SPEEDS (q̇(k))` inport.
+   - Input 2: the `Controller` output.
+
+   Connect the Sum output to everything the JOINT SPEEDS inport fed before: the **JOINT ANGLES COMPUTATION** integrator and input 2 (`q_dot`) of **IMAGE UPDATE**.
+
+   No Switch or Constant block is needed. With `use_controller = 0` the Controller outputs zeros, so the Sum passes the external speeds (open loop, as before). In closed-loop runs, `run_mpc_demo` feeds zeros to the JOINT SPEEDS inport, so the Sum passes the controller's speeds.
+4. **Controller inputs:**
+   - `q`: the output of JOINT ANGLES COMPUTATION, the same signal that goes to the `q(k)` outport.
+   - `s`: the output of the UNIT DELAY plus measurement noise. Add a Random Number block (Mean `[0;0]`, Variance `sigma_meas^2`, Seed `noise_seed`, Sample time `dt`) and a Sum block (`++`). The `s(k)` outport stays wired to the UNIT DELAY directly, so the logged $s$ is the true one.
+5. **Process noise:** add a second Random Number block (Mean `[0;0]`, Variance `sigma_w^2`, Seed `noise_seed+1`, Sample time `dt`) and a Sum block between the `Surgeon Movement (d_res)` inport and input 3 of IMAGE UPDATE. IMAGE UPDATE computes $B_d(d_\text{res} + w_k)$, so this is exactly where Eq. 6 puts $w$. Leave `w_k = [0; 0]`.
+6. **Model error:** already done in the repo. ARM JACOBIAN's Get Jacobian and Get Transform use `ur5_plant`, and INTERACTION MATRIX uses `depth_plant`.
+7. **Log the applied speeds:** add an Outport 3 named `qd` on the output of the speed Sum block. Outports 1 and 2 keep their numbers, so `run_simulations` is unaffected.
+
+**No algebraic loop.** The plant's `s` comes from its Unit Delay and `q` from its integrator, so neither depends on the current $\dot q$.
+
+**How the demo uses it.** `run_mpc_demo` sets `use_controller`, `ur5_plant`, `sigma_w`, `sigma_meas` and `noise_seed` with `SimulationInput.setVariable`. That overrides the `system_params` defaults for that run only. It feeds zeros to the JOINT SPEEDS inport and sets `mpc_variant` in the base workspace for `mpc_block`.
 
 ## Files
 | File | Role |
 |---|---|
 | `mpc_params.m` | controller settings, built on `system_params.m`; variants `tracking`, `tracking_fov`, `visibility` |
 | `mpc_step.m` | one MPC step: estimate the disturbance, build the QP, call `quadprog` |
-| `image_jacobian.m`, `interaction_matrix.m` | $J_s = L_s W J_r$, the same computation as the plant blocks |
-| `plant_step.m` | MATLAB copy of the plant (Eq. 6 + joint update) |
-| `perturb_robot.m` | true robot with each link length scaled by its own factor in $[0.9, 1.1]$ (Sec. IV-A) |
-| `run_mpc_demo.m`, `check_plant_replica.m` | closed-loop demo, plant consistency check |
-| `mpc_block.m` | wrapper for a Simulink MATLAB Function block |
+| `image_jacobian.m`, `interaction_matrix.m` | the controller's prediction model: $J_s = L_s W J_r$ with the nominal robot |
+| `mpc_block.m` | called by the Controller block in `System_Model`; `mpc_block()` returns the per-step log after a run |
+| `perturb_robot.m` | optional random plant robot: each link length scaled by its own factor in $[1-p, 1+p]$. Used when `random_pert` is set in the demo; otherwise the plant uses `system_params`' `ur5_plant` |
+| `run_mpc_demo.m` | the closed-loop demo |
 
 ## What the controller solves at every step
 Prediction model: Eq. 6 without the unknown terms. $J_s$ is evaluated once at the current $(q_k, s_k)$ and held over the horizon, so the problem is a QP:
@@ -49,29 +97,31 @@ The last input is held for steps $N_c \dots N_p-1$. Only the first input is appl
 ## Variants
 | Variant | $Q$ | $R$ | FoV constraint | Behavior |
 |---|---|---|---|---|
-| `tracking` | $I_2$ | $0.1 I_6$ | no | keeps the tool at the image center (Table II weights) |
-| `tracking_fov` | $I_2$ | $0.1 I_6$ | $0.85r$ | same, with the constraint as a safety net (rarely active) |
+| `tracking` | `Q` from `controller_params` | `R` from `controller_params` | no | keeps the tool near the image center |
+| `tracking_fov` | `Q` from `controller_params` | `R` from `controller_params` | $0.85r$ | same, with the constraint as a safety net |
 | `visibility` | $0$ | $I_6$ | $0.85r$ | camera moves only when the tool reaches the safety circle |
 
-Why `visibility` needs $Q = 0$: pixel errors are in the hundreds, so any $Q > 0$, even $10^{-6}$, still makes the camera follow the tool. The paper's "Classical VPC lets the tool leave" result comes from tracking a different target (a weighted mix of tool tips and a lymph node), and this single-feature plant has no such target.
+**Recommended: set `R = 1e7*eye(6)` in `controller_params.m`.** Table II's $0.1 I_6$ has two problems with this plant.
+- **Conditioning.** The UR5 has 6 joints but only 2 image outputs, so 20 of the 30 input directions get curvature from $R$ alone. At $R = 0.1$ the QP's condition number is about $2\times10^8$, and `quadprog` failed on 16 steps of `tracking_fov`.
+- **Robustness to the depth mismatch.** With $Q = I$ and small $R$, the controller removes almost the whole image error in one step. The plant's `depth_plant = 0.04` against the controller's 0.08 makes the real image gain up to 2× the predicted one, so every correction overshoots. In the Python prototype, $R$ = 0.1 to $10^5$ all oscillated: joint 1 reversed direction on ~580 of 590 steps, the speeds sat at the 0.2 rad/s limit, and the mean error was ~150 px. Turning off the disturbance estimate didn't fix it. $R = 10^7$ is stable and smooth: mean error 28 px with the mismatched plant, 52 px with a matched one. $R = 10^8$ is too sluggish (97.7% in view with a matched plant).
 
-## Expected results (Python copy, not MATLAB)
-These come from a NumPy copy of this exact controller, using a standard-DH UR5 whose frames differ slightly from `loadrobot`. Treat them as a sanity reference.
+The large number reflects the units: pixel errors squared against joint speeds in rad/s squared. Re-tune if `depth_plant` changes.
 
-| Run | FoVSR | max $\lVert s-s_c\rVert$ | motion $\sum\lVert\dot q\rVert^2\delta t$ |
-|---|---|---|---|
-| no control | 39% | 810 px | 0 |
-| `tracking` | 100% | 10 px | 0.011 |
-| `visibility` | 100% | 459 px | 0.004 |
+**Why `visibility` needs $Q = 0$.** Pixel errors are in the hundreds, so any $Q > 0$, even $10^{-6}$, still makes the camera follow the tool. The paper's "Classical VPC lets the tool leave" result comes from tracking a different target (a weighted mix of tool tips and a lymph node), and this single-feature plant has no such target.
 
-FoVSR stayed at 100% with 30% link error and with 2 px measurement noise. With 2 px noise, the raw $\hat d$ makes `tracking` jittery (about 2.3× the motion). Setting `lambda = 0.3` brings that down to about 1.3× without hurting tracking.
+## Expected results (Python prototype, not MATLAB)
+These come from a NumPy prototype of this controller and plant, using a standard-DH UR5 whose frames differ slightly from `loadrobot`. Treat them as a sanity reference.
 
-## Closing the loop in Simulink
-1. In a copy of `System_Model`, replace the `JOINT SPEEDS` inport with a MATLAB Function block (code in `mpc_block.m`) that takes `s(k)` and `q(k)` from the plant outputs.
-2. Wire the controller output straight into the plant. The plant's `s(k)` output comes from its Unit Delay and `q(k)` from a forward-Euler integrator, so neither depends on the current $\dot q$ and there is no algebraic loop. `check_plant_replica` should confirm this by printing "aligned". Add a Unit Delay only if it reports the opposite.
-   - If the replica doesn't match at all, check that `ur5.BaseName` is `"world"`. The plant's Get Transform block uses target `world`, while `image_jacobian` uses the robot's base.
-3. Run `clear mpc_block` before every simulation (e.g. in the model's InitFcn) to reset the controller memory.
-4. Only the surgeon input remains external, so the call in `run_simulations` becomes `setExternalInput([t_in, [d; zeros(1,2)]])`.
+With the repo's current plant (every link +10%, `depth_plant = 0.04`):
+
+| Run | FoVSR | max $\lVert s-s_c\rVert$ | mean $\lVert s-s_c\rVert$ | motion $\sum\lVert\dot q\rVert^2\delta t$ |
+|---|---|---|---|---|
+| no control | 39% | 810 px | n/a | 0 |
+| `tracking`, $R = 10^7$ | 100% | 41 px | 28 px | 0.002 |
+| `tracking`, $R = 10$ | 100% | 247 px | 150 px | 4.7 (oscillates) |
+| `visibility` | 100% | 461 px | 387 px | 0.002 |
+
+With a matched plant (`depth_plant = depth`) and the earlier random ±10% links, `tracking` with $R = 10$ held the tool within 10 px. FoVSR also stayed at 100% with 30% link error and with 2 px measurement noise. With 2 px noise, the raw $\hat d$ makes `tracking` jittery (about 2.3× the motion), and `lambda = 0.3` brings that down to about 1.3×.
 
 ## Knobs
 - **Horizons:** `Np`, `Nc`.
@@ -81,7 +131,7 @@ FoVSR stayed at 100% with 30% link error and with 2 px measurement noise. With 2
 - **Disturbance filter:** `lambda`.
 
 ## For DeePC later
-Keep the cost, constraints and `quadprog` call. Only section 3 of `mpc_step` changes: the predicted outputs come from the Hankel matrices of recorded $(\dot q, s)$ data instead of $S_x + S_u U$.
+Keep the cost, constraints and `quadprog` call. Only section 3 of `mpc_step` changes: the predicted outputs come from the Hankel matrices of recorded $(\dot q, s)$ data instead of $S_x + S_u U$. A DeePC entry point can plug into the same `Controller` block, the same way `mpc_block` does.
 
 ## Status
-The MATLAB files have not been run, because MATLAB was not available where they were written. The design, matrices and tuning were checked in the Python copy. A separate line-by-line review against the Simulink blocks and the MATLAB documentation found no errors in API use, matrix sizes or the move-blocking matrix. Still, expect the odd small fix on the first run.
+These files have not been run, because MATLAB was not available where they were written. The controller design was checked in the Python prototype and reviewed line by line against the MATLAB documentation. The model edits above were written against the block names, ports and parameters read from `System_Model.slx`. Expect the odd small fix on the first run.
