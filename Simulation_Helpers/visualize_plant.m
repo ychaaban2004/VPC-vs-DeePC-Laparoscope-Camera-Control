@@ -90,6 +90,24 @@ end
 
 %% ---------- animation loop ----------
 idx = [1:opts.Step:N, N]; idx = unique(idx);
+
+%% ---------- freeze the 3-D view so it doesn't rescale every frame ----------
+% Auto limits + axis equal make the 3-D axes zoom as the camera pyramid and tip path move.
+% Compute limits covering every drawn frame once, then fix them.
+pts = zeros(3, 6*numel(idx));
+for j = 1:numel(idx)
+    Tj = getTransform(P.ur5, q(idx(j),:)', 'camera');
+    cj = zeros(3, 4);
+    for i = 1:4, cj(:,i) = backproject(P, Tj, corners(i,:)); end
+    pts(:, 6*j-5:6*j) = [Tj(1:3,4), cj, backproject(P, Tj, s(idx(j),:))];
+end
+drawnow;                                   % the robot at q(1) is now inside the auto limits
+lo  = min([[ax3.XLim(1); ax3.YLim(1); ax3.ZLim(1)], min(pts, [], 2)], [], 2);
+hi  = max([[ax3.XLim(2); ax3.YLim(2); ax3.ZLim(2)], max(pts, [], 2)], [], 2);
+pad = 0.10*max(hi - lo);
+set(ax3, 'XLim', [lo(1)-pad, hi(1)+pad], 'YLim', [lo(2)-pad, hi(2)+pad], 'ZLim', [lo(3)-pad, hi(3)+pad]);
+axis(ax3, 'vis3d');  
+
 if opts.Visible                         % show the window and give it time to appear before playing
     drawnow; pause(opts.StartDelay);
 end
