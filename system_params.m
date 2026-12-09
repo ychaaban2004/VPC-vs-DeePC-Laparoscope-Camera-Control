@@ -56,3 +56,8 @@ end
 s_c = [960,540];           % [px] 2x1 FoV centre. Source: based on dimensions of 2D plane for largest circle FoV
 r   = 540;           % [px] FoV radius. Source: based on dimensions of 2D plane for largest circle FoV
 
+%%% Controller Variables
+use_controller = 0; % 0 = open loop, no feedback, no control. % 1 = MPC Controller
+sigma_w        = 0;
+sigma_meas     = 0;
+noise_seed     = 0;

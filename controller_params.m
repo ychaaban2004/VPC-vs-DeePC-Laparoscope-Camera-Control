@@ -9,7 +9,7 @@ Np = 10;                      % prediction horizon [steps]. Source: Wang Table I
 %% Cost (Eq. 7)
 s_d = s_c(:);                 % [px] 2x1 target = image centre. Source: our choice (paper gives no value for its simulation)
 Q   = eye(2);                 % weight on tip error s - s_d. Source: Wang Table II
-R   = 0.1*eye(6);             % weight on joint speeds. Source: Wang Table II
+R   = 1e7*eye(6);             % weight on joint speeds. Source: Wang Table II
 
 %% Joint limits (Eq. 7 constraints — enforced by the CONTROLLER, not the plant)
 q_max    =  2*pi*ones(6,1);   % [rad]   6x1. Source: UR5 joint range is +-360 deg
