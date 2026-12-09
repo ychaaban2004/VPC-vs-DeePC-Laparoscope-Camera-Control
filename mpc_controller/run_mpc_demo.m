@@ -27,11 +27,11 @@ end
 
 variants    = ["none", "tracking", "deepc"];   % also "tracking_fov" (MPC) and "deepc" (DeePC)
 seed        = 1;
-w_std       = 0;    % process noise std in Eq. 6 [px/step] (paper's number; negligible in px); try 0.5
-v_std       = 0;        % camera measurement noise std on s [px]; try 2
+w_std       = 2;    % process noise std in Eq. 6 [px/step] (paper's number; negligible in px); try 0.5
+v_std       = 5;        % camera measurement noise std on s [px]; try 2
 random_pert = [];       % [] = use system_params' ur5_plant; e.g. 0.10 = random +-10% per link instead
 
-animate    = ["none", "tracking", "deepc"];   % which runs to animate; [] = skip the animation
+animate    = [];   % which runs to animate; [] = skip the animation
 anim_step  = 3;         % draw every 3rd sample (smaller = smoother, slower)
 anim_speed = 2;         % playback speed: 1 = real time, 2 = twice as fast
 video_dir  = "";        % e.g. "videos" to also save one .mp4 per animated run
@@ -97,6 +97,14 @@ for v = 1:numel(variants)
             1e3*mean(lg.solve_time), 1e3*max(lg.solve_time), sum(lg.exitflag <= 0));   % DeePC: solve time shows NaN (not logged)
 end
 
+% one fixed colour per controller, used in every figure
+colors = struct('none',         [0.55 0.55 0.55], ...   % grey
+    'tracking',     [0.00 0.45 0.74], ...   % blue
+    'tracking_fov', [0.47 0.67 0.19], ...   % green
+    'visibility',   [0.49 0.18 0.56], ...   % purple
+    'deepc',        [0.85 0.33 0.10]);      % orange
+col = @(name) colors.(char(name));
+
 %% plots
 figure('Name', 'Image plane', 'Color', 'w'); hold on; axis equal; set(gca, 'YDir', 'reverse');
 rectangle('Position', [0 0 1920 1080], 'EdgeColor', [.6 .6 .6]);
@@ -109,11 +117,24 @@ xlabel('u [px]'); ylabel('v [px]'); title('Tool tip in the image');
 
 figure('Name', 'Distance and inputs', 'Color', 'w');
 subplot(2,1,1); hold on; grid on;
-for v = 1:numel(res), plot(t, res(v).dist); end
+h = gobjects(numel(res), 1);
+for v = 1:numel(res) 
+    if res(v).name == "none", continue; end
+    h(v) = plot(t, res(v).dist, 'Color', col(res(v).name)); 
+end
+xlim([0 t(end)]);
 yline(P0.r, 'k--', 'r'); yline(0.85*P0.r, 'k:', '0.85r');
-ylabel('||s - s_c|| [px]'); legend(res.name, 'Location', 'northwest');
-subplot(2,1,2); plot(t(1:end-1), res(end).U.'); grid on;
-ylabel('qd [rad/s]'); xlabel('t [s]'); title("Joint speeds: " + res(end).name);
+ylabel('||s - s_c|| [px]', 'FontSize', 14); xlabel('t [s]', 'FontSize', 14); 
+legend('mpc', 'deepc', 'Location', 'northwest', 'FontSize', 14); title("Distance from center", 'FontSize', 18);
+subplot(2,1,2); hold on; grid on;
+for v = 1:numel(res)
+    if res(v).name == "none", continue; end        % no control: speeds are all zero
+    qd_avg = mean(abs(res(v).U), 1);                % average |qd| over the six joints, at each step
+    plot(t(1:end-1), qd_avg, 'Color', col(res(v).name), 'DisplayName', res(v).name);
+end
+xlim([0 t(end)]);
+ylabel('mean |qd_j| over joints [rad/s]', 'FontSize', 14); xlabel('t [s]', 'FontSize', 14);
+title('Average joint speed', 'FontSize', 18); legend('mpc', 'deepc', 'Location', 'northwest', 'FontSize', 14);
 
 %% robot-arm animation (same viewer as run_simulation)
 % Drawn with the PLANT's robot and depth, since that is the arm that produced these images.

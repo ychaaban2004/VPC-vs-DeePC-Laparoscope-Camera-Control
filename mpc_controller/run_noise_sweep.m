@@ -16,7 +16,7 @@ for f = ["System", "Simulation_Helpers", "DeePC_Controller"]
 end
 
 %% settings (names differ from system_params' on purpose: its InitFcn run would reset them)
-variants  = ["tracking", "deepc"];   % add "deepc" for the MPC vs DeePC comparison
+variants  = ["tracking", "deepc"];
 v_levels  = [0 1 2 5];          % [px]      measurement noise std, with w = 0
 w_levels  = [0.5 1 2];          % [px/step] process noise std, with v = 0
 seeds     = 1:3;                % repeats per condition (more = smoother averages, slower)
@@ -87,8 +87,8 @@ end
 results = cell2table(rows, 'VariableNames', {'variant', 'v_std_px', 'w_std_px', 'FoVSR_pct', 'AVSS', ...
                      'mean_err_px', 'max_dist_px', 'motion', 'jitter', 'QP_fails', 'solve_ms'});
 disp(results);
-writetable(results, fullfile(here, 'noise_sweep_results2.csv'));
-fprintf('Saved %s\n', fullfile(here, 'noise_sweep_results2.csv'));
+writetable(results, fullfile(here, 'noise_sweep_results3.csv'));
+fprintf('Saved %s\n', fullfile(here, 'noise_sweep_results3.csv'));
 
 %% figure: each metric against each noise source
 figure('Name', 'Noise sweep', 'Color', 'w');
@@ -100,13 +100,46 @@ for j = 1:numel(metrics)
         r = results(strcmp(results.variant, variants(iv)) & results.w_std_px == 0, :);
         plot(r.v_std_px, r.(metrics{j}), '-o', 'DisplayName', variants(iv));
     end
-    xlabel('measurement noise v std [px]'); ylabel(labels{j}); legend('Location', 'best');
+    xlabel('measurement noise v std [px]', 'FontSize', 12); ylabel(labels{j}, 'FontSize', 12); legend('mpc', 'deepc', 'Location', 'best', 'FontSize', 10);
     subplot(2, numel(metrics), numel(metrics) + j); hold on; grid on;
     for iv = 1:numel(variants)
         r = results(strcmp(results.variant, variants(iv)) & results.v_std_px == 0, :);
         plot(r.w_std_px, r.(metrics{j}), '-o', 'DisplayName', variants(iv));
     end
-    xlabel('process noise w std [px/step]'); ylabel(labels{j}); legend('Location', 'best');
+    xlabel('process noise w std [px/step]', 'FontSize', 12); ylabel(labels{j}, 'FontSize', 12); legend('mpc', 'deepc', 'Location', 'best', 'FontSize', 10);
+end
+
+
+%% figure 2: combined noise cases, one row per case
+% For each controller: no noise, v alone, w alone, and v and w together.
+combo = unique(results{results.v_std_px > 0 & results.w_std_px > 0, {'v_std_px', 'w_std_px'}}, 'rows');
+if ~isempty(combo)
+    figure('Name', 'Noise sweep: combined cases', 'Color', 'w', 'Position', [100 100 1300 650]);
+    tl = tiledlayout(size(combo, 1), numel(metrics), 'TileSpacing', 'compact', 'Padding', 'compact');
+    pick = @(iv, v, w) results(strcmp(results.variant, variants(iv)) & ...
+        results.v_std_px == v & results.w_std_px == w, :);
+    nv = numel(variants);
+    for c = 1:size(combo, 1)
+        vc = combo(c, 1);  wc = combo(c, 2);
+        cases = [0 0; vc 0; 0 wc; vc wc];                 % no noise, v only, w only, both
+        names = {'no noise', 'v only', 'w only', 'v and w together'};
+        for j = 1:numel(metrics)
+            Y = NaN(nv, size(cases, 1));                   % rows: controllers, columns: cases
+            for iv = 1:nv
+                for ic = 1:size(cases, 1)
+                    r = pick(iv, cases(ic, 1), cases(ic, 2));
+                    if ~isempty(r), Y(iv, ic) = r.(metrics{j}); end   % NaN if that case wasn't run
+                end
+            end
+            nexttile;
+            bar(1:nv + (nv == 1), [Y; NaN(nv == 1, size(Y, 2))]);    % NaN row keeps bars grouped with one controller
+            xlim([0.5, nv + 0.5]); xticks(1:nv); xticklabels(replace(cellstr(variants), 'tracking', 'mpc')); grid on;
+            xlabel('controller', 'FontSize', 12); ylabel(labels{j}, 'FontSize', 12);
+            if j == 2, title(sprintf('v = %g px, w = %g px/step', vc, wc)); end   % one title per row
+        end
+    end
+    lg = legend(names, 'FontSize', 11);
+    lg.Layout.Tile = 'east';                           % one legend for the whole figure, outside the grid
 end
 
 function X = sig2mat(sig, n)
