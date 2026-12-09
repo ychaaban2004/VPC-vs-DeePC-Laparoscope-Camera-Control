@@ -2,7 +2,8 @@
 % RUN THIS FIRST, then deepc_build.m. Run it again whenever the plant changes.
 clear; close all;
 here = fileparts(mfilename('fullpath'));
-addpath(here, fileparts(here));
+root = fileparts(here);
+addpath(here, root, fullfile(root, 'System'), fullfile(root, 'Simulation_Helpers'));
 system_params; controller_params;
 
 %% 1. Gaussian joint speeds into the Simulink model (scissors still)
@@ -34,7 +35,7 @@ xlim([m*L_test - 15, m*L_test + 40]);
 xlabel('index'); ylabel('singular value'); title('Singular values of H');
 
 %% 4. Save n in controller_params.m
-file = fullfile(here, 'controller_params.m');
+file = which('controller_params.m');                  % works wherever the file is kept
 txt  = fileread(file);
 new  = regexprep(txt, '(?<=\nn = )\d+(?=;)', num2str(n_found), 'once');
 assert(~isempty(regexp(new, sprintf('\\nn = %d;', n_found), 'once')), 'Line "n = ...;" not found in controller_params.m');
