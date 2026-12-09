@@ -1,5 +1,7 @@
 %% run_simulation.m — demo of the plant (System_Model.slx): robot and surgeon moving, no controller
 clear; close all;
+root = fileparts(mfilename('fullpath'));
+addpath(root, fullfile(root, 'System'), fullfile(root, 'DeePC_Controller'), fullfile(root, 'Simulation_Helpers'));
 system_params;
 
 %% 1. Pick a trial
@@ -29,7 +31,8 @@ in  = in.setModelParameter('StopTime', sprintf('%.15g', N*dt), 'SaveOutput', 'on
                            'OutputSaveName', 'yout', 'SaveFormat', 'Dataset');
 out = sim(in);
 t = out.yout{1}.Values.Time;
-q = reshape(out.yout{1}.Values.Data, [], 6);               % joint angles [rad]
+q = out.yout{1}.Values.Data;                               % joint angles [rad], N x 6
+if ndims(q) == 3, q = permute(q, [3 1 2]); end
 s = reshape(squeeze(out.yout{2}.Values.Data), 2, []).';    % tip pixel [u v]
 
 %% 5. Animate, drawn with the plant's true arm and depth

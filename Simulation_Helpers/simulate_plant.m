@@ -10,7 +10,8 @@ in  = in.setExternalInput([(0:N)'*dt, [u zeros(6,1)]', [d zeros(2,1)]']);
 in  = in.setModelParameter('StopTime', sprintf('%.15g', N*dt), 'SaveOutput', 'on', ...
                            'OutputSaveName', 'yout', 'SaveFormat', 'Dataset');
 out = sim(in);
-q = reshape(out.yout{1}.Values.Data, [], 6)';
+q = out.yout{1}.Values.Data;                          % N x 6, or 6 x 1 x N depending on the model
+if ndims(q) == 3, q = reshape(q, 6, []); else, q = q'; end
 s = reshape(squeeze(out.yout{2}.Values.Data), 2, []);
 y = [s; q];
 end

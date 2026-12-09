@@ -8,7 +8,8 @@
 % y is measured from the target [s_d; q0], so "M*y = 0" means "tip at the image centre".
 clear; close all;
 here = fileparts(mfilename('fullpath'));
-addpath(here, fileparts(here));
+root = fileparts(here);
+addpath(here, root, fullfile(root, 'System'), fullfile(root, 'Simulation_Helpers'));
 system_params; controller_params;
 
 %% Step 1. Record data: Gaussian joint speeds into the Simulink model, scissors still
